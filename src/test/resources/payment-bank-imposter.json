@@ -1,0 +1,56 @@
+{
+  "imposters": [
+    {
+      "port": 8081,
+      "protocol": "http",
+      "name": "Payment integration test bank",
+      "recordRequests": false,
+      "defaultResponse": { "statusCode": 400 },
+      "stubs": [
+        {
+          "predicates": [
+            { "equals": { "method": "POST", "path": "/payments", "body": { "card_number": "2222405343240502" } } }
+          ],
+          "responses": [
+            { "is": { "statusCode": 200, "body": { "authorized": "true" } } }
+          ]
+        },
+        {
+          "predicates": [
+            { "equals": { "method": "POST", "path": "/payments", "body": { "card_number": "2222405343240504" } } }
+          ],
+          "responses": [
+            { "is": { "statusCode": 504 } }
+          ]
+        },
+        {
+          "predicates": [
+            { "equals": { "method": "POST", "path": "/payments" } },
+            { "matches": { "body": { "card_number": "^[0-9]{13,18}[13579]$" } } }
+          ],
+          "responses": [
+            { "is": { "statusCode": 200, "body": { "authorized": true, "authorization_code": "approved-123" } } }
+          ]
+        },
+        {
+          "predicates": [
+            { "equals": { "method": "POST", "path": "/payments" } },
+            { "matches": { "body": { "card_number": "^[0-9]{13,18}[2468]$" } } }
+          ],
+          "responses": [
+            { "is": { "statusCode": 200, "body": { "authorized": false, "authorization_code": "" } } }
+          ]
+        },
+        {
+          "predicates": [
+            { "equals": { "method": "POST", "path": "/payments" } },
+            { "matches": { "body": { "card_number": "^[0-9]{13,18}0$" } } }
+          ],
+          "responses": [
+            { "is": { "statusCode": 503 } }
+          ]
+        }
+      ]
+    }
+  ]
+}

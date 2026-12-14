@@ -24,4 +24,102 @@ dependencies {
 
 tasks.named('test') {
     useJUnitPlatform()
+    exclude '**/*IntegrationTest.class'
+}
+
+def bankContainerName = "payment-integration-${UUID.randomUUID()}"
+def bankContainerStarted = false
+def originalBankStubs = null
+def bankStubsUrl = null
+def bankAdminRequest = { String method, String url, String body = null ->
+    def connection = new URI(url).toURL().openConnection() as HttpURLConnection
+    connection.requestMethod = method
+    connection.setRequestProperty('Accept', 'application/json')
+    connection.connectTimeout = 5000
+    connection.readTimeout = 5000
+    try {
+        if (body != null) {
+            connection.doOutput = true
+            connection.setRequestProperty('Content-Type', 'application/json')
+            connection.outputStream.withCloseable { it.write(body.getBytes('UTF-8')) }
+        }
+        if (connection.responseCode >= 300) {
+            throw new GradleException("Mountebank ${method} ${url} returned HTTP ${connection.responseCode}")
+        }
+        connection.inputStream.withCloseable { it.getText('UTF-8') }
+    } finally {
+        connection.disconnect()
+    }
+}
+def dockerCommand = { List<String> arguments ->
+    def output = new ByteArrayOutputStream()
+    exec {
+        commandLine(['docker'] + arguments)
+        standardOutput = output
+    }
+    output.toString('UTF-8').trim()
+}
+
+def stopIntegrationBank = tasks.register('stopIntegrationBank') {
+    doLast {
+        if (originalBankStubs != null) {
+            bankAdminRequest('PUT', bankStubsUrl, originalBankStubs)
+        }
+        if (bankContainerStarted) {
+            dockerCommand(['rm', '-f', bankContainerName])
+        }
+    }
+}
+
+tasks.register('integrationTest', Test) {
+    description = 'Runs HTTP integration tests against a Mountebank fixture.'
+    group = 'verification'
+    testClassesDirs = sourceSets.test.output.classesDirs
+    classpath = sourceSets.test.runtimeClasspath
+    useJUnitPlatform()
+    include '**/*IntegrationTest.class'
+    shouldRunAfter tasks.named('test')
+    finalizedBy stopIntegrationBank
+    // Always exercise the live bank, even if the compiled tests have not changed.
+    outputs.upToDateWhen { false }
+
+    doFirst {
+        def bankUrl = providers.gradleProperty('integrationBankUrl').orNull
+        def adminUrl = providers.gradleProperty('integrationBankAdminUrl').orNull
+        if ((bankUrl == null) != (adminUrl == null)) {
+            throw new GradleException('Supply both -PintegrationBankUrl and -PintegrationBankAdminUrl, or neither.')
+        }
+        if (bankUrl == null) {
+            dockerCommand(['run', '-d', '--name', bankContainerName,
+                '-p', '127.0.0.1::8081', '-p', '127.0.0.1::2525',
+                '--mount', "type=bind,source=${file('src/test/resources/payment-bank-imposter.json').absolutePath},target=/imposters.json,readonly",
+                'docker.xuanyuan.run/bbyars/mountebank:2.8.1', '--configfile', '/imposters.json'])
+            bankContainerStarted = true
+            def portFor = { String port ->
+                dockerCommand(['port', bankContainerName, port]).split(':').last().trim()
+            }
+            bankUrl = "http://127.0.0.1:${portFor('8081/tcp')}"
+            adminUrl = "http://127.0.0.1:${portFor('2525/tcp')}"
+        }
+        systemProperty 'bank.base-url', bankUrl
+        systemProperty 'test.bank.admin-url', adminUrl
+        // The admin API identifies imposters by their container-side listening port,
+        // which differs from the randomly published host port for managed containers.
+        def bankPort = bankContainerStarted ? 8081 :
+            providers.gradleProperty('integrationBankPort').getOrElse("${new URI(bankUrl).port}").toInteger()
+        systemProperty 'test.bank.port', bankPort
+        if (providers.gradleProperty('integrationBankFixture').orNull == 'true') {
+            if (bankContainerStarted) {
+                throw new GradleException('integrationBankFixture is only needed with an existing bank.')
+            }
+            def imposterUrl = "${adminUrl.replaceFirst('/+$', '')}/imposters/${bankPort}"
+            def parser = new groovy.json.JsonSlurper()
+            def existing = parser.parseText(bankAdminRequest('GET', imposterUrl))
+            def fixture = parser.parse(file('src/test/resources/payment-bank-imposter.json'))
+            bankStubsUrl = "${imposterUrl}/stubs"
+            originalBankStubs = groovy.json.JsonOutput.toJson([stubs: existing.stubs])
+            bankAdminRequest('PUT', bankStubsUrl,
+                groovy.json.JsonOutput.toJson([stubs: fixture.imposters[0].stubs]))
+        }
+    }
 }

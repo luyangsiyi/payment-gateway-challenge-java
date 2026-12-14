@@ -11,6 +11,8 @@ public class GetPaymentResponse {
   private int expiryYear;
   private String currency;
   private int amount;
+  // Add idempotent request key to for merchant's triage purpose
+  private String requestId;
 
   public UUID getId() {
     return id;
@@ -66,6 +68,14 @@ public class GetPaymentResponse {
 
   public void setAmount(int amount) {
     this.amount = amount;
+  }
+
+  public String getRequestId() {
+    return requestId;
+  }
+
+  public void setRequestId(String requestId) {
+    this.requestId = requestId;
   }
 
   @Override
